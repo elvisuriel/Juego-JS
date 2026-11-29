@@ -28,7 +28,8 @@ static var skin := "cristal"
 static var music_on := true
 static var sound_on := true
 static var vibration_on := true
-static var joystick := false            # false = mantener el dedo
+static var joystick := true             # true = cruceta en pantalla; false = mantener el dedo
+static var force_touch := false         # pruebas en PC: mostrar los controles del celular
 static var last_name := "JUGADOR"
 
 static var story_done := 0             # capítulos de la historia completados
@@ -69,7 +70,8 @@ static func load_data() -> void:
 	music_on = cfg.get_value("settings", "music", true)
 	sound_on = cfg.get_value("settings", "sound", true)
 	vibration_on = cfg.get_value("settings", "vibration", true)
-	joystick = cfg.get_value("settings", "joystick", false)
+	# Desde la cruceta (2026-11-28) es el control por defecto para todos
+	joystick = cfg.get_value("settings", "joystick", true) if cfg.get_value("settings", "cruceta", false) else true
 	last_name = cfg.get_value("game", "last_name", "JUGADOR")
 	story_done = cfg.get_value("story", "done", 0)
 
@@ -86,6 +88,7 @@ static func save() -> void:
 	cfg.set_value("settings", "sound", sound_on)
 	cfg.set_value("settings", "vibration", vibration_on)
 	cfg.set_value("settings", "joystick", joystick)
+	cfg.set_value("settings", "cruceta", true)
 	cfg.set_value("story", "done", story_done)
 	cfg.save(SAVE_PATH)
 
@@ -322,6 +325,11 @@ void fragment() {
 	m.set_shader_parameter("val", d.val)
 	m.set_shader_parameter("rainbow", d.get("rainbow", false))
 	return m
+
+
+## Celular (o prueba forzada): se muestran la cruceta y los botones.
+static func touch_controls() -> bool:
+	return force_touch or DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
 
 
 static func vibrate(ms: int) -> void:

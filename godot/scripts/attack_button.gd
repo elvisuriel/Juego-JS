@@ -2,10 +2,11 @@ extends Control
 ## Botón de disparo de burbujas. En el celular funciona con cualquier dedo
 ## (se puede mover al caballito con uno y disparar con otro).
 ## Muestra la energía: un puntito por cada disparo disponible.
+## Si se mantiene presionado, sigue disparando (el juego pone la pausa entre burbujas).
 
 signal fired
 
-const RADIUS := 60.0
+const RADIUS := 70.0
 const COLOR := Color("#5ee0ff")
 
 var energy := 5.0
@@ -13,6 +14,7 @@ var max_energy := 5
 var triple := false
 var _pressed_t := 0.0
 var _touch := false
+var _held := -1                   # índice del dedo que lo mantiene (-2 = mouse)
 
 
 func _ready() -> void:
@@ -29,18 +31,38 @@ func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree():
 		return
 	var pos := Vector2.INF
-	if event is InputEventScreenTouch and event.pressed:
-		pos = event.position
-	elif not _touch and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		pos = event.position
+	var idx := -1
+	if event is InputEventScreenTouch:
+		if not event.pressed and event.index == _held:
+			_held = -1
+			return
+		if event.pressed:
+			pos = event.position
+			idx = event.index
+	elif not _touch and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if not event.pressed and _held == -2:
+			_held = -1
+			return
+		if event.pressed:
+			pos = event.position
+			idx = -2
 	if pos != Vector2.INF and has_screen_point(pos):
+		_held = idx
 		_pressed_t = 0.12
 		fired.emit()
 		get_viewport().set_input_as_handled()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_VISIBILITY_CHANGED:
+		_held = -1
+
+
 func _process(delta: float) -> void:
 	_pressed_t = maxf(_pressed_t - delta, 0.0)
+	if _held != -1 and is_visible_in_tree():
+		_pressed_t = 0.05
+		fired.emit()
 	queue_redraw()
 
 

@@ -24,6 +24,7 @@ const WAVE_RADIUS := 650.0
 const TRAP_POINTS := 50
 const SHOT_COLOR := Color("#7fe8ff")
 const AttackButtonScript := preload("res://scripts/attack_button.gd")
+const WaveButtonScript := preload("res://scripts/wave_button.gd")
 const ALERT_COOLDOWN := 1.5
 # Historia
 const DialogScript := preload("res://scripts/dialog.gd")
@@ -57,6 +58,8 @@ var trapped_count := 0
 var _shot_cool := 0.0
 var _shots: Array[Dictionary] = []
 var _attack: Control
+var _wave_btn: Control
+var waves := 0                       # ondas guardadas para usar con su botón
 var _sharks: Array[Shark] = []
 var _octopi: Array[Octopus] = []
 var _hideouts: Array[Hideout] = []
@@ -176,11 +179,17 @@ func _ready() -> void:
 		start_label.hide()
 		timer_label.hide()
 		_attack.hide()
+		_wave_btn.hide()
+		if _joystick:
+			_joystick.hide()
 		world.set_sage_mark("!")
 		# Marina cuenta la misión y luego empieza
 		_talk(chapter.intro, func() -> void:
 			world.set_sage_mark("")
 			_attack.show()
+			_wave_btn.show()
+			if _joystick:
+				_joystick.show()
 			_show_toast("CAPÍTULO %d" % (Game.chapter + 1), UI.GOLD)
 			_start_game())
 
@@ -199,10 +208,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		_shoot()
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 		_shoot()
+	elif event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_E or event.keycode == KEY_Q):
+		_use_wave()
 
 
 func _is_ui_point(p: Vector2) -> bool:
-	return _attack != null and _attack.has_screen_point(p)
+	for c in [_attack, _wave_btn, _joystick]:
+		if c != null and c.is_visible_in_tree() and c.has_screen_point(p):
+			return true
+	return false
 
 
 func _notification(what: int) -> void:
@@ -299,7 +313,18 @@ func _on_powerup_caught(p: Area2D) -> void:
 		PowerUp.Kind.TRIPLE:
 			horse.triple_left = TRIPLE_TIME
 		PowerUp.Kind.WAVE:
-			_wave()
+			# Se guarda: se usa con su botón (o E en la PC)
+			if waves >= WaveButtonScript.MAX:
+				_wave()
+			else:
+				waves += 1
+				_wave_btn.count = waves
+				_show_toast("¡ONDA GUARDADA! Úsala con su botón", PowerUp.COLORS[pu.kind])
+				world.burst(pu.position, PowerUp.COLORS[pu.kind])
+				pu.queue_free()
+				_play(Sfx.powerup())
+				Game.vibrate(40)
+				return
 	_show_toast(PowerUp.NAMES[pu.kind], PowerUp.COLORS[pu.kind])
 	world.burst(pu.position, PowerUp.COLORS[pu.kind])
 	pu.queue_free()
@@ -411,6 +436,14 @@ func _on_shark_trapped_by_player(shark: Shark) -> void:
 	_update_hud()
 	if story:
 		_check_mission()
+
+
+func _use_wave() -> void:
+	if state != State.PLAYING or get_tree().paused or waves <= 0:
+		return
+	waves -= 1
+	_wave_btn.count = waves
+	_wave()
 
 
 ## Onda expansiva: atrapa a todos los tiburones cercanos y aturde pulpos.
@@ -616,12 +649,12 @@ func _build_hud() -> void:
 	hud.move_child(_flash, 0)
 
 	# Minimapa en rombo abajo a la derecha, con el nombre de la región
-	minimap.position = Vector2(946, 448)
-	minimap.size = Vector2(176, 176)
+	minimap.position = Vector2(954, 78)
+	minimap.size = Vector2(160, 160)
 	minimap.clip_contents = false
 	_region_label = UI.label("", 20, UI.GOLD)
 	_region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_region_label.position = Vector2(636, 420)
+	_region_label.position = Vector2(636, 244)
 	_region_label.size = Vector2(480, 30)
 	hud.add_child(_region_label)
 
@@ -647,19 +680,23 @@ func _build_hud() -> void:
 	_toast.modulate.a = 0.0
 	hud.add_child(_toast)
 
-	if Game.joystick:
+	# Controles en las esquinas de abajo, para que los dedos no tapen el juego:
+	# cruceta a la izquierda; disparo y onda a la derecha.
+	if Game.joystick and Game.touch_controls():
 		_joystick = JoystickScript.new()
-		_joystick.position = Vector2(40, 400)
 		hud.add_child(_joystick)
 		horse.joystick = _joystick
 
-	# Botón de pausa
-	# Botón de disparo (abajo, a la izquierda del minimapa)
 	_attack = AttackButtonScript.new()
-	_attack.position = Vector2(790, 500)
+	_attack.position = Vector2(1136 - 140 - 34, 640 - 140 - 26)
 	_attack.max_energy = MAX_ENERGY
 	_attack.fired.connect(_shoot)
 	hud.add_child(_attack)
+
+	_wave_btn = WaveButtonScript.new()
+	_wave_btn.position = Vector2(1136 - 140 - 34 - 118, 640 - 92 - 20)
+	_wave_btn.fired.connect(_use_wave)
+	hud.add_child(_wave_btn)
 
 	var pause_btn := UI.button("II", _on_pause_pressed, 64)
 	pause_btn.theme = UI.theme()
@@ -802,6 +839,9 @@ func _story_outro() -> void:
 	for o in _octopi:
 		o.hunting = false
 	_attack.hide()
+	_wave_btn.hide()
+	if _joystick:
+		_joystick.hide()
 	_ink.clear()
 	_talk(chapter.outro, func() -> void:
 		world.set_sage_mark("")

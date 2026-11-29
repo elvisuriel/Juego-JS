@@ -204,7 +204,7 @@ func _show_settings() -> void:
 
 	var controls := UI.button("", func() -> void: pass)
 	var update := func() -> void:
-		controls.text = "Controles: " + ("Joystick" if Game.joystick else "Mantener el dedo")
+		controls.text = "Controles: " + ("Cruceta" if Game.joystick else "Mantener el dedo")
 	update.call()
 	controls.pressed.connect(func() -> void:
 		_click()

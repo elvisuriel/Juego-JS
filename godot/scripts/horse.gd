@@ -1,7 +1,7 @@
 extends Area2D
 ## El caballito de mar: nada hacia donde apuntes y atrapa diamantes.
-## En PC sigue el mouse; en celular nada mientras mantienes el dedo
-## (o con el joystick, si está activado en Ajustes).
+## En PC sigue el mouse (o WASD / flechas); en el celular se mueve con la
+## cruceta (o mantener el dedo, si se elige en Ajustes).
 
 signal diamond_caught(diamond: Area2D)
 signal powerup_caught(powerup: Area2D)
@@ -75,8 +75,11 @@ func _process(delta: float) -> void:
 	var f := delta * 60.0
 	var top := MAX_SPEED * (TURBO_FACTOR if turbo_left > 0.0 else 1.0)
 	var step := Vector2.ZERO
-	if joystick:
-		var v: Vector2 = joystick.vector
+	var keys := Vector2(
+		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
+		float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN)) - float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
+	if joystick or keys != Vector2.ZERO:
+		var v: Vector2 = keys.normalized() if keys != Vector2.ZERO else joystick.vector
 		if absf(v.x) > 0.1:
 			sprite.flip_h = v.x < 0.0
 		# La cámara está en diagonal: "arriba" en pantalla no es "arriba" en el mapa
