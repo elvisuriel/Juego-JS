@@ -24,14 +24,14 @@ const MARGIN := 120.0
 
 const TRAP_TIME := 6.0            # segundos atrapado en la burbuja
 const HIT_RADIUS := 95.0          # qué tan fácil es darle con una burbuja (px)
-const HP := {Kind.NORMAL: 2, Kind.BIG: 4, Kind.FAST: 1}
+const HP := {Kind.NORMAL: 2, Kind.BIG: 4, Kind.FAST: 1, Kind.BOSS: 16}
 
 const DASH_SPEED := 12.0
 const WINDUP_TIME := 0.7
 const DASH_TIME := 0.75
 
 enum Mode { PATROL, CHASE, REST, WINDUP, DASH }
-enum Kind { NORMAL, BIG, FAST }
+enum Kind { NORMAL, BIG, FAST, BOSS }   # BOSS = el Rey Tiburón de la historia
 
 var kind := Kind.NORMAL
 var chase_speed := CHASE_SPEED
@@ -68,6 +68,9 @@ func _ready() -> void:
 			chase_speed *= 0.72
 		Kind.FAST:
 			_size = 0.85
+		Kind.BOSS:
+			_size = 2.4
+			chase_speed *= 0.62
 	hp = HP[kind]
 	if world:
 		_build_3d()
@@ -197,7 +200,8 @@ func hit(dir: Vector2, damage := 1) -> bool:
 	_flash = 0.25
 	_vel += dir.normalized() * 7.0
 	if hp <= 0:
-		trap(TRAP_TIME)
+		# El Rey Tiburón queda atrapado para siempre (se ganó el capítulo)
+		trap(99999.0 if kind == Kind.BOSS else TRAP_TIME)
 		return true
 	# Se enoja: va por el caballito
 	if not is_chasing() and hunting:
@@ -263,6 +267,8 @@ func _make_material() -> void:
 			_material.set_shader_parameter("tint", Vector3(0.72, 0.78, 0.82))
 		Kind.FAST:
 			_material.set_shader_parameter("tint", Vector3(0.8, 1.0, 1.25))
+		Kind.BOSS:
+			_material.set_shader_parameter("tint", Vector3(0.75, 0.55, 0.95))
 
 
 ## En el juego: el modelo va directo en el mar 3D (sin SubViewport).
@@ -286,6 +292,42 @@ func _build_3d() -> void:
 	_pivot.add_child(holder)
 	holder.add_child(_bubble)
 	_bubble.scale = Vector3.ONE * 1.6 * _size
+	if kind == Kind.BOSS:
+		_pivot.add_child(_crown())
+
+
+## Corona dorada del Rey Tiburón, sobre la cabeza.
+func _crown() -> Node3D:
+	var root := Node3D.new()
+	root.position = Vector3(0.5 * _size, 0.62 * _size, 0.0)
+	root.scale = Vector3.ONE * 1.7
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color("#ffd34d")
+	m.emission_enabled = true
+	m.emission = Color("#ffb020")
+	m.emission_energy_multiplier = 0.6
+	var ring := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.36
+	cyl.bottom_radius = 0.3
+	cyl.height = 0.2
+	cyl.radial_segments = 10
+	ring.mesh = cyl
+	ring.material_override = m
+	root.add_child(ring)
+	for i in 5:
+		var a := TAU * i / 5.0
+		var spike := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = 0.1
+		cone.height = 0.32
+		cone.radial_segments = 6
+		spike.mesh = cone
+		spike.material_override = m
+		spike.position = Vector3(cos(a) * 0.3, 0.24, sin(a) * 0.3)
+		root.add_child(spike)
+	return root
 
 func _build_view() -> void:
 	var vp := SubViewport.new()

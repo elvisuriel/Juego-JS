@@ -103,7 +103,7 @@ func _click() -> void:
 
 func _show_main() -> void:
 	var box := _screen()
-	var title := UI.label("ATLANTIS", 96, Color.WHITE)
+	var title := UI.label("ATLANTIS", 80, Color.WHITE)
 	title.add_theme_constant_override("outline_size", 14)
 	title.add_theme_color_override("font_outline_color", Color("#0d3a5c"))
 	box.add_child(title)
@@ -111,7 +111,8 @@ func _show_main() -> void:
 	var spacer := Control.new()
 	spacer.custom_minimum_size.y = 10
 	box.add_child(spacer)
-	box.add_child(UI.button("JUGAR", _play))
+	box.add_child(UI.button("HISTORIA", _nav(_show_story)))
+	box.add_child(UI.button("ARCADE", _play))
 	box.add_child(UI.button("Tienda", _nav(_show_shop)))
 	box.add_child(UI.button("Récords", _nav(_show_records)))
 	box.add_child(UI.button("Ajustes", _nav(_show_settings)))
@@ -126,6 +127,41 @@ func _nav(screen: Callable) -> Callable:
 func _play() -> void:
 	_click()
 	Game.new_run()
+	get_tree().change_scene_to_file(GAME_SCENE)
+
+
+## Capítulos de la historia: se abre uno nuevo al terminar el anterior.
+func _show_story() -> void:
+	var box := _screen()
+	box.add_child(UI.label("HISTORIA", 56, UI.GOLD))
+	box.add_child(UI.label("Ayuda a Marina, la tortuga sabia, a unir el Cristal de Atlantis", 22, Color(1, 1, 1, 0.8)))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 10)
+	for i in Game.STORY.size():
+		var ch: Dictionary = Game.STORY[i]
+		var done := i < Game.story_done
+		var open := i <= Game.story_done
+		var text := "%d. %s" % [i + 1, ch.title]
+		if done:
+			text += "  ✓"
+		elif not open:
+			text = "%d. ???" % (i + 1)
+		var b := UI.button(text, _play_chapter.bind(i), 380)
+		b.add_theme_font_size_override("font_size", 22)
+		b.custom_minimum_size.y = 56
+		b.disabled = not open
+		if done:
+			b.modulate = Color(0.85, 1.0, 0.85)
+		grid.add_child(b)
+	box.add_child(grid)
+	box.add_child(_back_button())
+
+
+func _play_chapter(i: int) -> void:
+	_click()
+	Game.new_story(i)
 	get_tree().change_scene_to_file(GAME_SCENE)
 
 

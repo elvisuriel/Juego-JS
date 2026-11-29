@@ -76,6 +76,11 @@ var _turtles: Array[Dictionary] = []
 var _icons := {}
 var _t := 0.0
 var _region_tex: ImageTexture
+var _locked: Array = []           # regiones cerradas por la corriente (historia)
+var _sage: Dictionary = {}        # la tortuga sabia (historia)
+var _sage_label: Label3D
+var _sage_mark: Label3D
+var _currents: CPUParticles3D
 
 
 func build(world_px: Vector2) -> void:
@@ -596,6 +601,9 @@ func _build_turtles() -> void:
 
 func _swim_turtles(delta: float) -> void:
 	for t in _turtles:
+		if t.get("sage", false):
+			_swim_sage(t, delta)
+			continue
 		var p: Vector2 = t.pos
 		if p.distance_to(t.target) < 0.5:
 			# Pasea despacio cerca de su casa
@@ -610,6 +618,113 @@ func _swim_turtles(delta: float) -> void:
 		n.rotation = Vector3(0, t.yaw, sin(_t * 0.9 + t.home.x) * 0.06)
 		var sh: MeshInstance3D = t.shadow
 		sh.global_position = Vector3(t.pos.x, ground_h(t.pos.x, t.pos.y) + 0.06, t.pos.y)
+
+
+# --- Historia: la tortuga sabia y las corrientes ---------------------------------
+
+## La primera tortuga pasa a ser Marina, la tortuga sabia: se queda quieta en
+## `at` (px), más grande, mirando al caballito y con su nombre encima.
+func make_sage(at: Vector2) -> void:
+	if _turtles.is_empty():
+		return
+	_sage = _turtles[0]
+	_sage.sage = true
+	_sage.pos = at * S
+	_sage.home = _sage.pos
+	(_sage.node as Node3D).scale = Vector3.ONE * 1.5
+	_sage_label = _label3d("MARINA", 44, Color("#ffe066"))
+	_sage_mark = _label3d("!", 110, Color("#ffe066"))
+	_swim_sage(_sage, 0.0)
+
+
+func _label3d(text: String, font_size: int, color: Color) -> Label3D:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = font_size
+	l.pixel_size = 0.01
+	l.modulate = color
+	l.outline_size = 14
+	l.outline_modulate = Color(0.05, 0.15, 0.25)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.render_priority = 10
+	l.outline_render_priority = 9
+	add_child(l)
+	return l
+
+
+## Posición de la tortuga sabia en px (INF si no hay).
+func sage_position() -> Vector2:
+	return (_sage.pos as Vector2) / S if not _sage.is_empty() else Vector2.INF
+
+
+## Lo que muestra sobre la cabeza: "!" (tiene algo que decir), "?" (esperando) o "".
+func set_sage_mark(text: String) -> void:
+	if _sage_mark:
+		_sage_mark.text = text
+
+
+func _swim_sage(t: Dictionary, delta: float) -> void:
+	var n: MeshInstance3D = t.node
+	var y := 1.6 + sin(_t * 0.9) * 0.15
+	var p: Vector2 = t.pos
+	if horse:
+		var d := horse.global_position * S - p
+		if d.length() > 0.3:
+			t.yaw = lerp_angle(t.yaw, atan2(-d.y, d.x), 1.0 - exp(-2.0 * delta))
+	n.global_position = Vector3(p.x, y, p.y)
+	n.rotation = Vector3(0, t.yaw, sin(_t * 0.9) * 0.06)
+	(t.shadow as MeshInstance3D).global_position = Vector3(p.x, ground_h(p.x, p.y) + 0.06, p.y)
+	_sage_label.global_position = Vector3(p.x, y + 1.5, p.y)
+	_sage_mark.global_position = Vector3(p.x, y + 2.4 + absf(sin(_t * 3.0)) * 0.25, p.y)
+
+
+func is_locked(region_i: int) -> bool:
+	return _locked.has(region_i)
+
+
+## Cierra regiones con una corriente: una pared de burbujas en el borde y
+## en el minimapa se ven oscuras.
+func set_locked(regions: Array) -> void:
+	_locked = regions.duplicate()
+	_build_region_texture()
+	if _currents:
+		_currents.queue_free()
+		_currents = null
+	if _locked.is_empty():
+		return
+	var pts := PackedVector3Array()
+	var step := 0.8
+	var x := 1.0
+	while x < size.x - 1.0:
+		var z := 1.0
+		while z < size.y - 1.0:
+			var p := Vector2(x, z)
+			if is_locked(region_at(p)):
+				for o in [Vector2(step, 0), Vector2(-step, 0), Vector2(0, step), Vector2(0, -step)]:
+					if not is_locked(region_at(p + o)):
+						pts.append(Vector3(x, ground_h(x, z) + 0.2, z))
+						break
+			z += step
+		x += step
+	_currents = CPUParticles3D.new()
+	_currents.amount = clampi(pts.size() * 4, 100, 900)
+	_currents.lifetime = 3.0
+	_currents.preprocess = 3.0
+	_currents.local_coords = false
+	_currents.emission_shape = CPUParticles3D.EMISSION_SHAPE_POINTS
+	_currents.emission_points = pts
+	_currents.direction = Vector3.UP
+	_currents.spread = 8.0
+	_currents.gravity = Vector3(0, 0.6, 0)
+	_currents.initial_velocity_min = 0.8
+	_currents.initial_velocity_max = 1.6
+	_currents.scale_amount_min = 0.8
+	_currents.scale_amount_max = 2.4
+	var m := SeaMeshes.sphere(0.09, 8).duplicate() as SphereMesh
+	m.material = _bubble_mat(Color(0.75, 0.95, 1.0, 1.0), 0.18, 0.95)
+	_currents.mesh = m
+	add_child(_currents)
 
 
 # --- Lo que nada: caballito, diamantes, power-ups, pulpos, escondites ---------------------
@@ -988,6 +1103,8 @@ func _build_region_texture() -> void:
 			var c := Color(0, 0, 0)
 			for k in w.size():
 				c += (REGIONS[k].water as Color).lerp(REGIONS[k].sand, 0.35) * w[k]
+			if is_locked(region_at(p)):
+				c = c.darkened(0.6)
 			var edge := minf(minf(p.x, p.y), minf(size.x - p.x, size.y - p.y))
 			if edge < 1.5:
 				c = Color("#174e78")

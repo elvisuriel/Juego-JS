@@ -25,6 +25,12 @@ const TRAP_POINTS := 50
 const SHOT_COLOR := Color("#7fe8ff")
 const AttackButtonScript := preload("res://scripts/attack_button.gd")
 const ALERT_COOLDOWN := 1.5
+# Historia
+const DialogScript := preload("res://scripts/dialog.gd")
+const SAGE_TALK_RANGE := 300.0       # qué tan cerca de Marina hay que llegar
+const GUIDE_MIN_DIST := 650.0        # la flecha se esconde si el objetivo está cerca
+const CURRENT_COOLDOWN := 2.5
+const FRAGMENT_COLOR := Color("#57cfff")
 
 const DiamondScene := preload("res://scenes/diamond.tscn")
 const LivesScript := preload("res://scripts/lives.gd")
@@ -66,6 +72,19 @@ var _status: Control
 var _pause_layer: Control
 var _joystick: Control
 
+# --- Historia ---
+var story := false
+var chapter: Dictionary = {}
+var _unlocked: Array = []
+var _story_ready := false            # misión cumplida: falta volver con Marina
+var _boss: Shark
+var _boss_done := false
+var _guide: Control
+var _boss_bar: Control
+var _last_ok := Vector2.ZERO
+var _current_cool := 0.0
+var _dialog: Control
+
 @onready var diamonds_root: Node2D = $Diamonds
 @onready var effects_root: Node2D = $Effects
 @onready var horse: Area2D = $Horse
@@ -85,7 +104,13 @@ var _joystick: Control
 
 func _ready() -> void:
 	Game.load_data()
-	cfg = Game.level_config(Game.level)
+	story = Game.mode == "story"
+	if story:
+		chapter = Game.STORY[Game.chapter]
+		cfg = Game.story_config(Game.chapter)
+		_unlocked = Game.story_unlocked(Game.chapter)
+	else:
+		cfg = Game.level_config(Game.level)
 	world_size = cfg.world
 	amount_diamonds = cfg.diamonds
 	score = Game.run_score
@@ -109,6 +134,14 @@ func _ready() -> void:
 	world.set_horse(horse)
 	diamonds_root.visible = false
 	world.region_changed.connect(_on_region_changed)
+	_last_ok = horse.position
+	if story:
+		var locked: Array = []
+		for i in SeaWorld.REGIONS.size():
+			if not _unlocked.has(i):
+				locked.append(i)
+		world.set_locked(locked)
+		world.make_sage(horse.position + Vector2(300, -200))
 
 	_spawn_hideouts()
 	_spawn_diamonds()
@@ -118,6 +151,8 @@ func _ready() -> void:
 		_spawn_powerup()
 	_spawn_sharks()
 	_spawn_octopi()
+	if story and cfg.boss:
+		_spawn_boss()
 	_build_hud()
 
 	minimap.world = world
@@ -126,6 +161,8 @@ func _ready() -> void:
 	minimap.sharks = _sharks
 	minimap.hideouts = _hideouts
 	minimap.octopi = _octopi
+	if story:
+		minimap.sage = world.sage_position()
 
 	horse.ui_block = _is_ui_point
 	horse.diamond_caught.connect(_on_diamond_caught)
@@ -135,6 +172,17 @@ func _ready() -> void:
 	end_panel.hide()
 	start_label.text = "NIVEL %d  ·  TOCA PARA EMPEZAR" % Game.level
 	_update_hud()
+	if story:
+		start_label.hide()
+		timer_label.hide()
+		_attack.hide()
+		world.set_sage_mark("!")
+		# Marina cuenta la misión y luego empieza
+		_talk(chapter.intro, func() -> void:
+			world.set_sage_mark("")
+			_attack.show()
+			_show_toast("CAPÍTULO %d" % (Game.chapter + 1), UI.GOLD)
+			_start_game())
 
 	var blink := create_tween().set_loops()
 	blink.tween_property(start_label, "modulate:a", 0.2, 0.7).set_trans(Tween.TRANS_SINE)
@@ -143,7 +191,7 @@ func _ready() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	# En móvil el toque llega emulado como clic del mouse
-	if event is InputEventMouseButton and event.pressed and state == State.WAITING:
+	if event is InputEventMouseButton and event.pressed and state == State.WAITING and not story:
 		_start_game()
 		return
 	# En PC: espacio o clic derecho disparan
@@ -172,6 +220,8 @@ func _process(delta: float) -> void:
 	horse.in_hideout = inside
 
 	_alert_cooldown = maxf(_alert_cooldown - delta, 0.0)
+	if story:
+		_story_process(delta)
 
 	if state == State.PLAYING:
 		_update_shots(delta)
@@ -193,7 +243,8 @@ func _start_game() -> void:
 	for o in _octopi:
 		o.hunting = true
 	start_label.hide()
-	game_timer.start()
+	if not story:
+		game_timer.start()
 	if Game.music_on:
 		music.play()
 
@@ -221,7 +272,10 @@ func _on_diamond_caught(diamond: Area2D) -> void:
 	caught += 1
 	Game.bank += 1
 	score += POINTS_PER_DIAMOND
-	if caught >= amount_diamonds:
+	if story:
+		_update_hud()
+		_check_mission()
+	elif caught >= amount_diamonds:
 		score += time_left * POINTS_PER_SECOND_LEFT
 		_update_hud()
 		_finish_game(true)
@@ -277,6 +331,8 @@ func _on_shark_bite(shark: Shark) -> void:
 
 	if lives <= 0:
 		end_reason = "¡TE ATRAPÓ UN TIBURÓN!"
+		if shark == _boss:
+			end_reason = "¡TE ATRAPÓ EL REY TIBURÓN!"
 		_finish_game(false)
 
 
@@ -326,7 +382,7 @@ func _update_shots(delta: float) -> void:
 			if sh.pos.distance_to(shark.global_position) < Shark.HIT_RADIUS * shark._size:
 				hit = true
 				if shark.hit(sh.vel):
-					_on_shark_trapped_by_player()
+					_on_shark_trapped_by_player(shark)
 				else:
 					_play(pop.stream, 1.6)
 				break
@@ -343,13 +399,18 @@ func _update_shots(delta: float) -> void:
 			_shots.remove_at(i)
 
 
-func _on_shark_trapped_by_player() -> void:
+func _on_shark_trapped_by_player(shark: Shark) -> void:
+	if shark == _boss:
+		_on_boss_trapped()
+		return
 	trapped_count += 1
 	score += TRAP_POINTS
 	_show_toast("¡TIBURÓN ATRAPADO! +%d" % TRAP_POINTS, SHOT_COLOR)
 	_play(Sfx.trap())
 	Game.vibrate(60)
 	_update_hud()
+	if story:
+		_check_mission()
 
 
 ## Onda expansiva: atrapa a todos los tiburones cercanos y aturde pulpos.
@@ -361,6 +422,11 @@ func _wave() -> void:
 	var n := 0
 	for shark in _sharks:
 		if not shark.is_trapped() and shark.global_position.distance_to(hp) < WAVE_RADIUS:
+			if shark == _boss:
+				# Al Rey no lo atrapa de una vez: le quita 3 de vida
+				if shark.hit(shark.global_position - hp, 3):
+					_on_boss_trapped()
+				continue
 			shark.trap(Shark.TRAP_TIME)
 			n += 1
 	for o in _octopi:
@@ -373,6 +439,8 @@ func _wave() -> void:
 		# Se muestra después del nombre del poder
 		get_tree().create_timer(0.9).timeout.connect(func() -> void:
 			_show_toast("¡%d ATRAPADOS! +%d" % [n, TRAP_POINTS * n], PowerUp.COLORS[PowerUp.Kind.WAVE]))
+		if story:
+			_check_mission()
 
 
 func _on_shark_chase(_shark: Shark) -> void:
@@ -410,6 +478,10 @@ func _finish_game(won: bool) -> void:
 		c.hide()
 	var box := UI.center_panel(end_panel)
 	end_panel.theme = UI.theme()
+
+	if story:
+		_story_end(box, won)
+		return
 
 	if won:
 		_play(Sfx.level_up())
@@ -471,6 +543,10 @@ func _next_level() -> void:
 
 
 func _restart() -> void:
+	if story:
+		Game.new_story(Game.chapter)
+		get_tree().reload_current_scene()
+		return
 	Game.new_run()
 	get_tree().reload_current_scene()
 
@@ -492,6 +568,13 @@ func _set_paused(p: bool) -> void:
 
 func _update_hud() -> void:
 	score_label.text = str(score)
+	if story:
+		record_label.text = "CAPÍTULO %d  ·  %s" % [Game.chapter + 1, (chapter.title as String).to_upper()]
+		diamonds_label.text = _mission_text()
+		if _lives_view:
+			_lives_view.max_lives = maxi(Game.START_LIVES, lives)
+			_lives_view.lives = lives
+		return
 	timer_label.text = str(time_left)
 	timer_label.modulate = Color(1, 0.33, 0.33) if time_left <= 10 else Color.WHITE
 	record_label.text = "RÉCORD: %d   ·   NIVEL %d" % [maxi(Game.high_score(), score), Game.level]
@@ -541,6 +624,22 @@ func _build_hud() -> void:
 	_region_label.position = Vector2(636, 420)
 	_region_label.size = Vector2(480, 30)
 	hud.add_child(_region_label)
+
+	if story:
+		diamonds_label.size.x = 700
+		_guide = Control.new()
+		_guide.size = Vector2(1136, 640)
+		_guide.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_guide.draw.connect(_draw_guide)
+		hud.add_child(_guide)
+		hud.move_child(_guide, 2)
+		if _boss:
+			_boss_bar = Control.new()
+			_boss_bar.position = Vector2(368, 74)
+			_boss_bar.size = Vector2(400, 40)
+			_boss_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_boss_bar.draw.connect(_draw_boss_bar)
+			hud.add_child(_boss_bar)
 
 	_toast = UI.label("", 44)
 	_toast.position = Vector2(0, 150)
@@ -636,6 +735,207 @@ func _shake_camera() -> void:
 	world.shake()
 
 
+# --- Historia ---------------------------------------------------------------------
+
+## Marina habla; al terminar se llama `then`.
+func _talk(lines: Array, then: Callable) -> void:
+	_dialog = DialogScript.new()
+	_dialog.lines = lines
+	hud.add_child(_dialog)
+	_dialog.finished.connect(then)
+
+
+func _story_process(delta: float) -> void:
+	_current_cool = maxf(_current_cool - delta, 0.0)
+	if _guide:
+		_guide.queue_redraw()
+	if _boss_bar:
+		_boss_bar.queue_redraw()
+	if state != State.PLAYING:
+		return
+	# La corriente no deja entrar a las regiones cerradas
+	var r := world.region_at(horse.global_position * SeaWorld.S)
+	if world.is_locked(r):
+		horse.global_position = _last_ok
+		if _current_cool <= 0.0:
+			_current_cool = CURRENT_COOLDOWN
+			_show_toast("¡CORRIENTE FUERTE! Aún no se puede pasar", Color(0.75, 0.95, 1.0))
+			Game.vibrate(40)
+	else:
+		_last_ok = horse.global_position
+	# Misión cumplida: llegar donde Marina
+	if _story_ready and horse.global_position.distance_to(world.sage_position()) < SAGE_TALK_RANGE:
+		_story_outro()
+
+
+func _mission_text() -> String:
+	if _story_ready:
+		return "¡MISIÓN CUMPLIDA! Vuelve con Marina"
+	var parts: Array[String] = ["PEDAZOS: %d/%d" % [caught, amount_diamonds]]
+	if cfg.trap > 0:
+		parts.append("TIBURONES ATRAPADOS: %d/%d" % [mini(trapped_count, cfg.trap), cfg.trap])
+	if cfg.boss:
+		parts.append("REY TIBURÓN: %s" % ("¡ATRAPADO!" if _boss_done else "libre"))
+	return "   ".join(parts)
+
+
+func _mission_done() -> bool:
+	return caught >= amount_diamonds and trapped_count >= cfg.trap and (not cfg.boss or _boss_done)
+
+
+func _check_mission() -> void:
+	if _story_ready or state != State.PLAYING or not _mission_done():
+		return
+	_story_ready = true
+	world.set_sage_mark("!")
+	_show_toast("¡MISIÓN CUMPLIDA! Vuelve con Marina", UI.GOLD)
+	_play(Sfx.level_up())
+	_update_hud()
+
+
+func _story_outro() -> void:
+	state = State.WAITING
+	_story_ready = false
+	horse.active = false
+	for sh in _sharks:
+		sh.hunting = false
+	for o in _octopi:
+		o.hunting = false
+	_attack.hide()
+	_ink.clear()
+	_talk(chapter.outro, func() -> void:
+		world.set_sage_mark("")
+		_finish_game(true))
+
+
+func _story_end(box: VBoxContainer, won: bool) -> void:
+	if not won:
+		box.add_child(UI.label("¡AY, NO!", 64))
+		box.add_child(UI.label(end_reason, 30, UI.GOLD))
+		box.add_child(UI.label("Marina dice: ¡inténtalo otra vez, tú puedes!", 24, Color(1, 1, 1, 0.85)))
+		box.add_child(UI.button("Reintentar capítulo", _restart))
+		box.add_child(UI.button("Menú", _go_menu))
+		return
+	var reward: int = chapter.reward
+	Game.bank += reward
+	Game.story_done = maxi(Game.story_done, Game.chapter + 1)
+	Game.save()
+	_play(Sfx.level_up())
+	var last := Game.chapter >= Game.STORY.size() - 1
+	if last:
+		box.add_child(UI.label("¡ATLANTIS SALVADA!", 60, UI.GOLD))
+		box.add_child(UI.label("El Cristal de Atlantis brilla otra vez", 28))
+	else:
+		box.add_child(UI.label("¡CAPÍTULO %d COMPLETADO!" % (Game.chapter + 1), 50, UI.GOLD))
+		var next_r: int = Game.STORY[Game.chapter + 1].region
+		box.add_child(UI.label("Se abrió: %s" % SeaWorld.REGIONS[next_r].name, 28))
+	box.add_child(UI.label("Premio: +%d diamantes para la tienda" % reward, 24, FRAGMENT_COLOR))
+	if trapped_count > 0:
+		box.add_child(UI.label("Tiburones atrapados: %d" % trapped_count, 22, SHOT_COLOR))
+	if not last:
+		box.add_child(UI.button("Siguiente capítulo", _next_chapter))
+	box.add_child(UI.button("Menú", _go_menu))
+
+
+func _next_chapter() -> void:
+	Game.new_story(Game.chapter + 1)
+	get_tree().reload_current_scene()
+
+
+func _spawn_boss() -> void:
+	_boss = Shark.new()
+	_boss.kind = Shark.Kind.BOSS
+	_boss.world = world
+	_boss.chase_speed = cfg.chase_speed
+	_boss.horse = horse
+	_boss.bounds = _story_bounds()
+	_boss.position = SeaWorld.REGIONS[cfg.region].center / SeaWorld.S
+	_boss.bitten.connect(_on_shark_bite)
+	_boss.chase_started.connect(_on_shark_chase)
+	add_child(_boss)
+	_sharks.append(_boss)
+
+
+func _on_boss_trapped() -> void:
+	if _boss_done:
+		return
+	_boss_done = true
+	score += TRAP_POINTS * 10
+	_show_toast("¡ATRAPASTE AL REY TIBURÓN!", UI.GOLD)
+	_play(Sfx.wave())
+	Game.vibrate(200)
+	_shake_camera()
+	# Suelta el corazón del Cristal: es el último pedazo
+	var heart: Area2D = DiamondScene.instantiate()
+	heart.scale = Vector2(1.3, 1.3)
+	heart.get_node("Sprite").frame = 0
+	heart.position = (_boss.global_position + Vector2(0, 300)).clamp(Vector2(EDGE, EDGE), world_size - Vector2(EDGE, EDGE))
+	diamonds_root.add_child(heart)
+	world.add_diamond(heart, 0)
+	world.burst(heart.position, SeaWorld.GEM_COLORS[0])
+	amount_diamonds += 1
+	_update_hud()
+
+
+## Zona donde nadan los enemigos del capítulo: alrededor de su región.
+func _story_bounds() -> Rect2:
+	var c: Vector2 = SeaWorld.REGIONS[cfg.region].center / SeaWorld.S
+	var r := Rect2(c - Vector2(1900, 1900), Vector2(3800, 3800))
+	return r.intersection(Rect2(Vector2.ZERO, world_size))
+
+
+## Hacia dónde apunta la flecha dorada.
+func _guide_target() -> Vector2:
+	var hp := horse.global_position
+	if _story_ready:
+		return world.sage_position()
+	if state != State.PLAYING:
+		return Vector2.INF
+	if world.region_at(hp * SeaWorld.S) != cfg.region:
+		return SeaWorld.REGIONS[cfg.region].center / SeaWorld.S
+	var best := Vector2.INF
+	for d in diamonds_root.get_children():
+		if not d.is_queued_for_deletion() and hp.distance_to(d.position) < hp.distance_to(best):
+			best = d.position
+	if best == Vector2.INF and _boss and not _boss_done:
+		best = _boss.global_position
+	if best == Vector2.INF and trapped_count < cfg.trap:
+		for sh in _sharks:
+			if not sh.is_trapped() and hp.distance_to(sh.global_position) < hp.distance_to(best):
+				best = sh.global_position
+	return best
+
+
+func _draw_guide() -> void:
+	var target := _guide_target()
+	if target == Vector2.INF:
+		return
+	var d := target - horse.global_position
+	if d.length() < GUIDE_MIN_DIST:
+		return
+	var dir := world.minimap_basis().basis_xform(d).normalized()
+	var c := Vector2(568, 330) + dir * 150.0
+	var col := UI.GOLD
+	col.a = 0.65 + sin(Time.get_ticks_msec() * 0.008) * 0.3
+	var side := dir.orthogonal()
+	var pts := PackedVector2Array([c + dir * 26.0, c - dir * 14.0 + side * 20.0, c - dir * 4.0, c - dir * 14.0 - side * 20.0])
+	_guide.draw_colored_polygon(pts, col)
+	pts.append(pts[0])
+	_guide.draw_polyline(pts, Color(0.05, 0.15, 0.25, col.a), 3.0, true)
+
+
+func _draw_boss_bar() -> void:
+	if not _boss or _boss_done:
+		return
+	if _boss.global_position.distance_to(horse.global_position) > 1600.0:
+		return
+	var k := clampf(float(_boss.hp) / Shark.HP[Shark.Kind.BOSS], 0.0, 1.0)
+	_boss_bar.draw_string(ThemeDB.fallback_font, Vector2(0, 14), "REY TIBURÓN", HORIZONTAL_ALIGNMENT_CENTER, 400, 20, UI.GOLD)
+	_boss_bar.draw_rect(Rect2(0, 22, 400, 14), Color(0, 0, 0, 0.45))
+	_boss_bar.draw_rect(Rect2(0, 22, 400 * k, 14), Color("#c46bff"))
+	_boss_bar.draw_rect(Rect2(0, 22, 400, 14), Color(1, 1, 1, 0.5), false, 2.0)
+
+
 func _on_region_changed(i: int) -> void:
 	var r: Dictionary = SeaWorld.REGIONS[i]
 	_region_label.text = r.name
@@ -668,6 +968,13 @@ func _level_time() -> int:
 func _far_point(margin: float) -> Vector2:
 	margin = maxf(margin, EDGE)
 	var pos := Vector2.ZERO
+	if story:
+		# Los enemigos del capítulo están en su región
+		for t in 80:
+			pos = _point_in_region(cfg.region)
+			if pos.distance_to(horse.position) > SAFE_DISTANCE:
+				break
+		return pos
 	for t in MAX_PLACEMENT_TRIES:
 		pos = Vector2(randf_range(margin, world_size.x - margin), randf_range(margin, world_size.y - margin))
 		if pos.distance_to(horse.position) > SAFE_DISTANCE:
@@ -718,7 +1025,12 @@ func _spawn_diamonds() -> void:
 		diamond.get_node("Sprite").frame = frame
 
 		# Repartidos por todas las regiones, para que haya que explorar
-		var region := i % SeaWorld.REGIONS.size()
+		# (en la historia: los pedazos del Cristal, en la región del capítulo)
+		var region: int = cfg.region if story else i % SeaWorld.REGIONS.size()
+		if story:
+			frame = 1
+			diamond.get_node("Sprite").frame = frame
+			diamond.scale = Vector2(0.95, 0.95)
 		var pos := Vector2.ZERO
 		for t in 60:
 			pos = _point_in_region(region)
@@ -757,6 +1069,11 @@ func _spawn_powerup() -> void:
 	else:
 		p.kind = PowerUp.Kind.HEART
 	p.position = Vector2(randf_range(EDGE, world_size.x - EDGE), randf_range(EDGE, world_size.y - EDGE))
+	if story:
+		# Sin reloj en la historia (no hay tiempo); aparecen en las regiones abiertas
+		if p.kind == PowerUp.Kind.CLOCK:
+			p.kind = PowerUp.Kind.TRIPLE
+		p.position = _point_in_region(cfg.region if randf() < 0.7 else _unlocked.pick_random())
 	_powerups_root.add_child(p)
 	world.add_powerup(p)
 
@@ -776,7 +1093,7 @@ func _spawn_sharks() -> void:
 		sh.world = world
 		sh.chase_speed = cfg.chase_speed
 		sh.horse = horse
-		sh.bounds = Rect2(Vector2.ZERO, world_size)
+		sh.bounds = _story_bounds() if story else Rect2(Vector2.ZERO, world_size)
 		sh.position = _far_point(EDGE)
 		sh.bitten.connect(_on_shark_bite)
 		sh.chase_started.connect(_on_shark_chase)

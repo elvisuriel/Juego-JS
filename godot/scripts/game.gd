@@ -31,7 +31,11 @@ static var vibration_on := true
 static var joystick := false            # false = mantener el dedo
 static var last_name := "JUGADOR"
 
+static var story_done := 0             # capítulos de la historia completados
+
 # --- Partida en curso (no se guarda) ---
+static var mode := "arcade"             # "arcade" o "story"
+static var chapter := 0                 # capítulo de la historia que se juega
 static var level := 1
 static var run_score := 0
 static var run_lives := START_LIVES
@@ -67,6 +71,7 @@ static func load_data() -> void:
 	vibration_on = cfg.get_value("settings", "vibration", true)
 	joystick = cfg.get_value("settings", "joystick", false)
 	last_name = cfg.get_value("game", "last_name", "JUGADOR")
+	story_done = cfg.get_value("story", "done", 0)
 
 
 static func save() -> void:
@@ -81,6 +86,7 @@ static func save() -> void:
 	cfg.set_value("settings", "sound", sound_on)
 	cfg.set_value("settings", "vibration", vibration_on)
 	cfg.set_value("settings", "joystick", joystick)
+	cfg.set_value("story", "done", story_done)
 	cfg.save(SAVE_PATH)
 
 
@@ -103,6 +109,7 @@ static func add_record(player: String, score: int, lvl: int) -> void:
 
 
 static func new_run() -> void:
+	mode = "arcade"
 	level = 1
 	run_score = 0
 	run_lives = START_LIVES
@@ -128,6 +135,133 @@ static func level_config(lvl: int) -> Dictionary:
 		"octopus": mini(2 + 2 * n, 8) if lvl >= 2 else 0,
 		"powerups": 14,
 		"hideouts": 16 + 2 * n,
+	}
+
+
+# --- Historia (Fase 2) ---------------------------------------------------------
+## El Cristal de Atlantis se rompió y sus pedazos se perdieron por el mar.
+## Marina, la tortuga sabia, da una misión por capítulo; al cumplirla calma
+## la corriente de la región siguiente. Índices de región: ver SeaWorld.REGIONS.
+const SAGE_NAME := "MARINA, LA TORTUGA SABIA"
+const STORY := [
+	{
+		"title": "El Cristal roto", "region": 0, "fragments": 5, "trap": 0, "reward": 20,
+		"sharks": 2, "big": 0, "fast": 0, "octopus": 0, "chase": 4.0,
+		"intro": [
+			"¡Hola, pequeño caballito! Soy Marina, la tortuga sabia de este mar.",
+			"Hace mucho tiempo, el Cristal de Atlantis iluminaba todo el océano...",
+			"...pero el Rey Tiburón lo rompió, y sus pedazos se perdieron por todas partes.",
+			"Sin el Cristal, las corrientes se volvieron salvajes y cerraron el paso a las otras regiones.",
+			"Busca 5 pedazos del Cristal aquí en la Llanura de Arena y tráemelos. ¡Mira la flecha dorada!",
+		],
+		"outro": [
+			"¡Lo lograste! Siento la luz del Cristal...",
+			"Con estos pedazos puedo calmar la corriente del Bosque de Algas. ¡Ya puedes pasar!",
+		],
+	},
+	{
+		"title": "Entre las algas", "region": 1, "fragments": 6, "trap": 0, "reward": 25,
+		"sharks": 4, "big": 0, "fast": 0, "octopus": 0, "chase": 4.4,
+		"intro": [
+			"La corriente del Bosque de Algas ya está tranquila.",
+			"Allá hay 6 pedazos escondidos entre las plantas.",
+			"Si un tiburón te persigue, ¡escóndete en las algas altas! Ahí no te ven.",
+		],
+		"outro": [
+			"¡Qué buen explorador! El Cristal brilla un poco más.",
+			"Ahora se abre el camino al Arrecife de Coral.",
+		],
+	},
+	{
+		"title": "Los guardianes del arrecife", "region": 3, "fragments": 5, "trap": 3, "reward": 30,
+		"sharks": 6, "big": 1, "fast": 0, "octopus": 0, "chase": 4.6,
+		"intro": [
+			"En el Arrecife de Coral hay tiburones guardianes que asustan a los peces.",
+			"Atrapa a 3 tiburones con tus burbujas (el botón de disparo) y recoge 5 pedazos.",
+			"Tranquilo: dentro de la burbuja no les pasa nada, solo se calman un rato.",
+		],
+		"outro": [
+			"¡Qué valiente! Los peces del arrecife vuelven a nadar felices.",
+			"La corriente del Barco Hundido ya se calmó.",
+		],
+	},
+	{
+		"title": "El barco de los pulpos", "region": 4, "fragments": 7, "trap": 0, "reward": 35,
+		"sharks": 4, "big": 1, "fast": 0, "octopus": 4, "chase": 4.8,
+		"intro": [
+			"En el Barco Hundido viven pulpos traviesos que echan tinta.",
+			"Recoge 7 pedazos entre los cofres y barriles.",
+			"Si un pulpo se acerca, ¡dale una burbuja para aturdirlo!",
+		],
+		"outro": [
+			"¡Ni la tinta pudo contigo!",
+			"Ya puedes entrar a las Cuevas de Roca. Ten cuidado, son oscuras...",
+		],
+	},
+	{
+		"title": "Las cuevas oscuras", "region": 5, "fragments": 8, "trap": 0, "reward": 40,
+		"sharks": 6, "big": 0, "fast": 3, "octopus": 1, "chase": 5.0,
+		"intro": [
+			"En las Cuevas de Roca nadan tiburones muy rápidos.",
+			"Cuando un tiburón tiembla, ¡es que va a embestir! Esquívalo de lado.",
+			"Recoge 8 pedazos y vuelve conmigo.",
+		],
+		"outro": [
+			"¡Ya casi tenemos el Cristal completo!",
+			"Solo falta el corazón del Cristal... y lo tiene el Rey Tiburón, en las Ruinas de Atlantis.",
+		],
+	},
+	{
+		"title": "El Rey Tiburón", "region": 2, "fragments": 3, "trap": 0, "reward": 100, "boss": true,
+		"sharks": 4, "big": 1, "fast": 1, "octopus": 2, "chase": 5.0,
+		"intro": [
+			"Las Ruinas de Atlantis están abiertas. Ahí vive el Rey Tiburón.",
+			"Es enorme: necesitarás muchas burbujas para atraparlo. ¡Usa el Triple disparo y la Onda!",
+			"Recoge los 3 pedazos de las ruinas, atrapa al Rey y tráeme el corazón del Cristal.",
+		],
+		"outro": [
+			"¡EL CRISTAL DE ATLANTIS BRILLA OTRA VEZ!",
+			"Las corrientes se calmaron y todo el mar vuelve a ser libre.",
+			"Pequeño caballito... ¡eres el héroe de Atlantis! Gracias.",
+		],
+	},
+]
+
+
+static func new_story(c: int) -> void:
+	mode = "story"
+	chapter = clampi(c, 0, STORY.size() - 1)
+	level = 1
+	run_score = 0
+	run_lives = START_LIVES
+
+
+## Regiones abiertas durante un capítulo: la Llanura y las de los capítulos hasta ese.
+static func story_unlocked(c: int) -> Array:
+	var out := [0]
+	for i in range(0, c + 1):
+		if not out.has(STORY[i].region):
+			out.append(STORY[i].region)
+	return out
+
+
+## Igual que level_config, pero con la misión del capítulo.
+static func story_config(c: int) -> Dictionary:
+	var ch: Dictionary = STORY[c]
+	return {
+		"world": WORLD_SIZE,
+		"diamonds": ch.fragments,
+		"time_factor": 1.6,
+		"sharks": ch.sharks,
+		"chase_speed": ch.chase,
+		"big_sharks": ch.big,
+		"fast_sharks": ch.fast,
+		"octopus": ch.octopus,
+		"powerups": 8 + c,
+		"hideouts": 14,
+		"region": ch.region,
+		"trap": ch.trap,
+		"boss": ch.get("boss", false),
 	}
 
 

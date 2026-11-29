@@ -15,6 +15,7 @@ var diamonds_root: Node2D
 var sharks: Array = []
 var hideouts: Array = []
 var octopi: Array = []
+var sage := Vector2.INF          # Marina, la tortuga sabia (historia): siempre se ve
 
 
 func _process(_delta: float) -> void:
@@ -52,6 +53,10 @@ func _draw() -> void:
 	for o in octopi:
 		if is_instance_valid(o) and o.global_position.distance_to(hp) <= RADAR_RANGE:
 			draw_circle(o.global_position, 3.0 * inv, Octopus.COLOR)
+	if sage != Vector2.INF:
+		var pulse := 1.0 + sin(Time.get_ticks_msec() * 0.006) * 0.25
+		draw_circle(sage, 5.5 * inv * pulse, Color(0.05, 0.15, 0.25, 0.8))
+		draw_circle(sage, 4.0 * inv * pulse, DIAMOND)
 	draw_circle(hp, 4.2 * inv, Color.WHITE)
 	draw_circle(hp, 3.2 * inv, HORSE)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
